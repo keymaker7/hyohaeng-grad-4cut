@@ -1,0 +1,19 @@
+# 의존성 및 빌드 산출물
+node_modules/
+dist/
+dist-ssr/
+*.tsbuildinfo
+
+# 환경변수 및 인증키 파일 (절대 커밋 금지)
+.env
+.env.*
+*.pem
+*.key
+*.p12
+credentials*.json
+
+# 로컬 도구 및 OS 캐시
+.gstack/
+.DS_Store
+*.local
+*.log
