@@ -112,8 +112,7 @@ input:focus,select:focus { outline:none; border-color:#8f82c3; box-shadow:0 0 0 
 .flash { background:white; animation:flash .42s both; }
 @keyframes pulse { from {transform:scale(1.35);opacity:0} 20%,72% {transform:scale(1);opacity:1} to {transform:scale(.85);opacity:.25} }
 @keyframes flash { from {opacity:1} to {opacity:0} }
-.camera-options,.toggle,.seg { display:flex; align-items:center; }
-.camera-options { justify-content:space-between; gap:5px; }
+.toggle,.seg { display:flex; align-items:center; }
 .seg { background:#edeae3; padding:4px; border-radius:14px; gap:2px; }
 .seg>svg { margin:0 4px; }
 .seg button { border-radius:10px; min-height:37px; padding:6px 12px; font-size:14px; color:#535c70; }
@@ -127,7 +126,25 @@ input:focus,select:focus { outline:none; border-color:#8f82c3; box-shadow:0 0 0 
 .film-row button { position:relative; border-radius:14px; aspect-ratio:1.14; overflow:hidden; background:#ece9e2; color:#80889a; }
 .film-row button[aria-pressed=true] { outline:2.5px solid #a67726; outline-offset:2px; }
 .film-row span { position:absolute; left:5px; top:5px; padding:2px 5px; font-size:11px; color:white; background:#172544c9; border-radius:6px; }
-.shoot-actions { display:grid; justify-items:center; gap:7px; }
+.shoot-actions { display:grid; grid-template-columns:minmax(0,1fr); justify-items:center; gap:9px; }
+.shoot-actions:empty { display:none; }
+.camera-options { width:100%; padding-inline-start:10px; }
+.camera-options button { flex:1; min-height:44px; font-size:15px; padding-inline:5px; }
+.camera-options button:first-of-type { flex:1.25; }
+.burst-shot { border-color:#c7b68f; background:#fff8e9; }
+.burst-shot span { font-size:12px; padding:4px 8px; border-radius:18px; color:#785019; background:#f7e8c7; }
+.review-actions,.count-actions { display:grid; width:100%; gap:8px; }
+.review-actions { grid-template-columns:minmax(0, .86fr) minmax(0, 1.14fr); }
+.count-actions { grid-template-columns:minmax(0,1.1fr) minmax(0,.9fr); }
+.shoot-actions :is(.review-actions,.count-actions) button { padding:9px 4px; gap:5px; font-size:clamp(14px,3.9vw,16px); }
+.shoot-body .film-row { margin-top:4px; }
+.shoot-body>.text-btn { margin-top:-7px; }
+/* 포토카드는 사진 비율을 유지하면서 촬영 버튼 두 개가 함께 보이도록 한다. */
+.finder.grid-2x2 {
+  align-self:center;
+  max-width:clamp(212px,calc((var(--viewport-height,100vh) - 332px) * .971),100%);
+  max-width:clamp(212px,calc((100dvh - 332px - env(safe-area-inset-top) - env(safe-area-inset-bottom)) * .971),100%);
+}
 
 /* 사진과 스티커는 같은 크기의 보드 안에 겹쳐 표시한다. */
 .editor { height:var(--viewport-height,100vh); height:100dvh; min-height:0; display:flex; flex-direction:column; }
@@ -297,6 +314,10 @@ dialog::backdrop { background:#060f26b8; backdrop-filter:blur(6px); }
   .magic-bar button { padding-inline:8px; font-size:12px; }
   .categories button { padding-inline:6px; }
   .primary,.secondary { font-size:16px; }
+  .shoot-actions .burst-shot { gap:5px; font-size:15px; padding-inline:5px; }
+  .burst-shot span { padding-inline:6px; }
+  .shoot-actions .review-actions button { flex-direction:column; padding:7px 2px; gap:4px; }
+  .shoot-actions .count-actions button { gap:4px; }
   .modal-inner>header h2 { font-size:17px; }
 }
 
@@ -355,6 +376,12 @@ dialog::backdrop { background:#060f26b8; backdrop-filter:blur(6px); }
   .hero time { font:bold min(3.6vw,18px) Georgia,serif; }
 }
 @media (max-height:640px) {
+  .shooting .topbar { height:46px; }
+  .shoot-body { gap:8px; }
+  .shoot-body .director { min-height:64px; padding:7px 10px 7px 14px; }
+  .shoot-body .director strong { margin-top:1px; font-size:16px; }
+  .shoot-actions { gap:7px; }
+  .shoot-actions :is(.primary,.secondary) { min-height:48px; }
   .editor .topbar { height:46px; }
   .editor .drawer { height:clamp(100px,24vh,146px); height:clamp(100px,24dvh,146px); padding:9px 12px 12px; }
   .editor .studio footer { padding-block:5px max(6px,env(safe-area-inset-bottom)); }
