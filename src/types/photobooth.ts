@@ -91,6 +91,12 @@ export interface CapturedPhoto {
   dataUrl: string;
   capturedAt: number;
   source: 'camera' | 'upload' | 'sample';
+  /** 컷 내부 가로 구도 이동 (-1: 왼쪽 끝 ~ 0: 중앙 ~ +1: 오른쪽 끝) */
+  panX?: number;
+  /** 컷 내부 세로 구도 이동 (-1: 위쪽/머리 쪽 ~ 0: 중앙 ~ +1: 아래쪽) */
+  panY?: number;
+  /** 컷 내부 확대 배율 (1.0 ~ 2.0, 기본 1.0) */
+  zoom?: number;
 }
 
 export interface StickerAsset {
@@ -105,6 +111,8 @@ export interface StickerAsset {
   defaultWidthRatio: number;
   /** 가로/세로 종횡비 (width / height, 기본 1) */
   aspectRatio: number;
+  /** 좌우 반전 허용 여부 (한글 말풍선·명찰·스탬프 등 글자 중심 스티커는 false, 기본 true) */
+  flippable?: boolean;
 }
 
 export interface PlacedSticker {

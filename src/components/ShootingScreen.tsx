@@ -3,6 +3,9 @@ import { Camera, Check, ChevronRight, FlipHorizontal2, ImagePlus, Images, Plus, 
 import { LAYOUT_GEOMETRIES, type CapturedPhoto, type LayoutType, type ShootMode, type UseCameraReturn } from '../types/photobooth';
 import { POSE_MISSIONS } from '../data/hyohaengContent';
 import { soundEffects } from '../engine/soundEffects';
+import { Crop } from 'lucide-react';
+import { InAppBanner } from './InAppBanner';
+import { cropStyle, PhotoCropModal } from './PhotoCropModal';
 
 interface Props {
   camera: UseCameraReturn;
@@ -21,6 +24,7 @@ export function ShootingScreen({camera, mode, photos, layout, autoStart, paused,
   const full = empty === -1;
   const [focus, setFocus] = useState(full ? 0 : empty);
   const [review, setReview] = useState(full);
+  const [cropping, setCropping] = useState(false);
   const [timer, setTimer] = useState(3);
   const [continuous, setContinuous] = useState(true);
   const [sequence, setSequence] = useState<number[]>([]);
@@ -56,7 +60,7 @@ export function ShootingScreen({camera, mode, photos, layout, autoStart, paused,
 
   // 앨범에서 바꾼 경우에만 선택 위치를 다시 맞춘다.
   useEffect(() => {
-    const changed = photos.findIndex((p,i) => p?.source === 'upload' && p !== lastPhotos.current[i]);
+    const changed = photos.findIndex((p,i) => p?.source === 'upload' && p.id !== lastPhotos.current[i]?.id);
     lastPhotos.current = photos;
     if (changed < 0) return;
     setFocus(full ? changed : empty);
@@ -100,6 +104,7 @@ export function ShootingScreen({camera, mode, photos, layout, autoStart, paused,
   }, [sequence, count, paused, active, camera.isReady]);
 
   return <div className="shoot-body">
+    {!active && !live && <InAppBanner hasPhotos={photos.some(Boolean)}/>}
     <div className="director">
       <div aria-live="polite"><small>POSE {focus+1} / 4</small>
         <strong>{previewing ? (focus+1) + '컷 · 이 사진이 마음에 드나요?' : pose}</strong>
@@ -110,7 +115,7 @@ export function ShootingScreen({camera, mode, photos, layout, autoStart, paused,
     </div>
     <div className="finder" style={{aspectRatio: slot.width + ' / ' + slot.height}}>
       <video autoPlay playsInline muted ref={camera.videoRef} style={{transform: camera.isMirrored ? 'scaleX(-1)' : undefined, opacity: live ? 1 : 0}} />
-      {previewing && <img src={current.dataUrl} alt={focus+1+'컷 미리보기'}/>}
+      {previewing && <img src={current.dataUrl} style={cropStyle(current)} alt={focus+1+'컷 미리보기'}/>}
       {live && <>
         <div className="sight"/><div className="camera-actions">
           <button className="icon" disabled={active} aria-pressed={camera.isMirrored} aria-label="좌우 반전" onClick={camera.toggleMirror}><FlipHorizontal2/></button>
@@ -122,8 +127,7 @@ export function ShootingScreen({camera, mode, photos, layout, autoStart, paused,
         {camera.isStarting ? <><span className="spinner"/>카메라 연결 중…</> : <>
           <Camera size={30}/>
           <strong>{camera.error ? '카메라를 열지 못했어요' : '카메라 또는 앨범을 선택하세요'}</strong>
-          <p>{camera.isInAppBrowser ? '촬영하려면 Safari나 Chrome에서 열어 주세요.' :
-            camera.error ? '브라우저에서 카메라 사용을 허용하거나 앨범 사진을 사용해 주세요.' : '남은 칸만 찍어서 채울 수도 있어요.'}</p>
+          <p>{camera.error || (camera.isInAppBrowser ? '촬영하려면 Safari나 Chrome에서 열어 주세요.' : '남은 칸만 찍어서 채울 수도 있어요.')}</p>
           <button className="chip" onClick={start}>{camera.error ? '다시 연결' : '카메라 켜기'}</button>
         </>}
       </div>}
@@ -140,13 +144,14 @@ export function ShootingScreen({camera, mode, photos, layout, autoStart, paused,
     <div className="film-row">{photos.map((photo, i) =>
       <button key={i} disabled={active} aria-pressed={focus === i} aria-label={(i+1)+'컷 '+(photo ? '확인 및 교체' : '빈칸 선택')}
         onClick={() => {setFocus(i); setReview(!!photo); setIssue('');}}>
-        {photo ? <img src={photo.dataUrl} alt=""/> : <Plus size={21}/>}
+        {photo ? <img src={photo.dataUrl} style={cropStyle(photo)} alt=""/> : <Plus size={21}/>}
         <span>{i+1}</span>
       </button>)}</div>
     <p className="hint">{active ? '촬영이 끝날 때까지 카메라를 봐 주세요.' : '바꾸고 싶은 컷을 누르면 다시 찍거나 교체할 수 있어요.'}</p>
     <div className="shoot-actions">
       {active ? <button className="secondary" onClick={cancel}><X/>촬영 멈추기</button> : <>
-        {previewing ? <button className="secondary" onClick={start}><RefreshCw size={19}/>{focus+1}컷 다시 찍기</button> :
+        {previewing ? <><button className="secondary" onClick={() => setCropping(true)}><Crop size={19}/>사진 위치·크기 맞추기</button>
+          <button className="text-btn" onClick={start}><RefreshCw size={19}/>{focus+1}컷 다시 찍기</button></> :
           live ? <button className="primary" onClick={() => {
             setIssue('');
             if (!timer) capture([focus]);
@@ -157,5 +162,7 @@ export function ShootingScreen({camera, mode, photos, layout, autoStart, paused,
         {full && <button className="primary" onClick={done}><Check/>4컷 꾸미러 가기<ChevronRight className="right"/></button>}
       </>}
     </div>
+    {cropping && current && <PhotoCropModal photos={photos} layout={layout} initial={focus}
+      close={() => setCropping(false)} apply={onPhotos}/>}
   </div>;
 }

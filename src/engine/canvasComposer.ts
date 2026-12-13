@@ -1,5 +1,5 @@
 // 효행초등학교 졸업네컷 — 고화질 캔버스 합성 엔진
-// 순서: 웹폰트 대기 → 프레임 배경 → 4컷 사진(cover 크롭 + 둥근 모서리 + 필터) → 헤더/푸터 → 스티커
+// 순서: 웹폰트 대기 → 프레임 배경 → 4컷 사진(cover 크롭 + 구도 조절 + 둥근 모서리 + 필터) → 헤더/푸터 → 스티커
 // iOS Safari 대응:
 //  - ctx.filter 미지원 기기는 같은 CSS 필터식을 색상 행렬로 바꿔 픽셀 단위로 직접 보정한다.
 //  - ctx.roundRect 대신 자체 경로, toBlob 실패 시 dataURL → Blob 변환으로 대체한다.
@@ -15,48 +15,81 @@ import {
 import { HYOHAENG_SCHOOL_INFO } from '../data/hyohaengContent';
 import {
   LAYOUT_GEOMETRIES,
+  type CapturedPhoto,
   type ComposeOptions,
   type FrameTheme,
   type PhotoSlotRect,
 } from '../types/photobooth';
 
 // ───────────────────────── 이미지 로딩 (캐시) ─────────────────────────
-const IMAGE_CACHE_LIMIT = 48;
-const imageCache = new Map<string, Promise<HTMLImageElement>>();
+// 스티커(작은 SVG, 종류가 고정)와 사진(수 MB, 계속 바뀜)은 성격이 달라 캐시를 따로 둔다.
+// - 스티커: 세션 내내 유지
+// - 사진: 최근 사용 8장만 유지(LRU). 새 촬영을 시작할 때는 clearPhotoImageCache() 로 전부 비운다.
+const PHOTO_CACHE_LIMIT = 8;
+const stickerImageCache = new Map<string, Promise<HTMLImageElement>>();
+const photoImageCache = new Map<string, Promise<HTMLImageElement>>();
 
-/** dataUrl → HTMLImageElement (에디터 미리보기가 자주 다시 그려지므로 캐시) */
-function loadImage(src: string): Promise<HTMLImageElement> {
-  const cached = imageCache.get(src);
-  if (cached) return cached;
-
-  const promise = new Promise<HTMLImageElement>((resolve, reject) => {
+function decodeImage(src: string): Promise<HTMLImageElement> {
+  return new Promise<HTMLImageElement>((resolve, reject) => {
     const img = new Image();
     // data: URL 이 아닌 경우(혹시 모를 원격 이미지)에도 캔버스가 오염되지 않도록
     if (!src.startsWith('data:') && !src.startsWith('blob:')) img.crossOrigin = 'anonymous';
     img.decoding = 'async';
     img.onload = () => resolve(img);
-    img.onerror = () => {
-      imageCache.delete(src);
-      reject(new Error('이미지를 불러오지 못했어요.'));
-    };
+    img.onerror = () => reject(new Error('이미지를 불러오지 못했어요.'));
     img.src = src;
   });
+}
 
-  imageCache.set(src, promise);
-  // 오래된 항목부터 정리 (사진 dataUrl 은 용량이 커서 무한정 쌓이면 안 됨)
-  if (imageCache.size > IMAGE_CACHE_LIMIT) {
-    const oldest = imageCache.keys().next().value;
-    if (oldest !== undefined) imageCache.delete(oldest);
+/** 스티커 SVG 이미지 (세션 동안 유지) */
+export function loadStickerImage(src: string): Promise<HTMLImageElement> {
+  let job = stickerImageCache.get(src);
+  if (!job) {
+    job = decodeImage(src);
+    stickerImageCache.set(src, job);
+    job.catch(() => stickerImageCache.delete(src));
   }
-  return promise;
+  return job;
+}
+
+/** 촬영·업로드 사진 이미지 (최근 사용 8장만 유지) */
+export function loadPhotoImage(src: string): Promise<HTMLImageElement> {
+  const cached = photoImageCache.get(src);
+  if (cached) {
+    // 방금 쓴 항목을 맨 뒤로 옮겨 "가장 오래 안 쓴 것"부터 지워지게 한다
+    photoImageCache.delete(src);
+    photoImageCache.set(src, cached);
+    return cached;
+  }
+  const job = decodeImage(src);
+  photoImageCache.set(src, job);
+  job.catch(() => photoImageCache.delete(src));
+  while (photoImageCache.size > PHOTO_CACHE_LIMIT) {
+    const oldest = photoImageCache.keys().next().value;
+    if (oldest === undefined) break;
+    photoImageCache.delete(oldest);
+  }
+  return job;
+}
+
+/**
+ * 사진 이미지 캐시를 모두 비운다.
+ * "새로운 포즈로 한 장 더 찍기"처럼 이전 사진이 더 이상 필요 없을 때 호출하면 휴대폰 메모리가 바로 가벼워진다.
+ */
+export function clearPhotoImageCache(): void {
+  photoImageCache.clear();
 }
 
 // ───────────────────────── 웹폰트 대기 ─────────────────────────
-const loadedFontKeys = new Set<string>();
+const FONT_WAIT_MS = 1900;
+const TIMED_OUT = Symbol('timeout');
+const settledFontKeys = new Set<string>();
+/** 한 번이라도 폰트 대기가 시간 초과되면(학교 와이파이가 느림) 이후에는 기다리지 않고 바로 그린다 */
+let fontLoadTimedOut = false;
 
-function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | undefined> {
+function raceTimeout<T>(promise: Promise<T>, ms: number): Promise<T | typeof TIMED_OUT | undefined> {
   return new Promise((resolve) => {
-    const timer = setTimeout(() => resolve(undefined), ms);
+    const timer = setTimeout(() => resolve(TIMED_OUT), ms);
     promise.then(
       (v) => {
         clearTimeout(timer);
@@ -71,10 +104,11 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | undefined>
 }
 
 /**
- * 프레임 글꼴이 실제로 로드될 때까지 기다린다 (최대 2.5초, 실패해도 시스템 폰트로 계속 진행).
+ * 프레임 글꼴이 실제로 로드될 때까지 기다린다 (최대 1.9초, 실패해도 시스템 폰트로 계속 진행).
  * 구글 한글 웹폰트는 글자 묶음(unicode-range)별로 나뉘어 있어, 실제로 쓸 문장을 넘겨 줘야 필요한 조각이 받아진다.
+ * - 시간 초과가 한 번 나면 세션 내내 더 기다리지 않는다. (요청은 계속 보내 두므로 늦게 도착한 폰트는 다음 그리기부터 반영)
  */
-async function ensureFonts(options: ComposeOptions): Promise<void> {
+export async function ensureFonts(options: ComposeOptions): Promise<void> {
   if (typeof document === 'undefined' || !document.fonts) return;
   const { meta } = options;
   const text = [
@@ -83,7 +117,7 @@ async function ensureFonts(options: ComposeOptions): Promise<void> {
     HYOHAENG_SCHOOL_INFO.graduationDate,
     HYOHAENG_SCHOOL_INFO.motto,
     HYOHAENG_SCHOOL_INFO.defaultEdition,
-    '2027 중학교 행운 부적 컷 사진을 넣어 주세요 0123456789',
+    '2027 중학교 행운 부적 컷 사진을 넣어 주세요 0123456789 /',
     meta.editionLabel,
     meta.className,
     meta.participantNames,
@@ -94,7 +128,7 @@ async function ensureFonts(options: ComposeOptions): Promise<void> {
   // 본문(타임캡슐 문구)이 고운바탕을 쓰는 경우가 있어 함께 요청
   const names = Array.from(new Set([...getThemeWebFontNames(options.themeId), 'Gowun Batang']));
   const key = `${names.join('|')}::${text}`;
-  if (loadedFontKeys.has(key)) return;
+  if (settledFontKeys.has(key)) return;
 
   const jobs: Promise<unknown>[] = [];
   for (const name of names) {
@@ -102,11 +136,28 @@ async function ensureFonts(options: ComposeOptions): Promise<void> {
       jobs.push(document.fonts.load(`${weight} 40px "${name}"`, text));
     }
   }
-  const done = await withTimeout(
-    Promise.all(jobs).then(() => document.fonts.ready).then(() => true),
-    2500
-  );
-  if (done) loadedFontKeys.add(key);
+  const all = Promise.all(jobs).then(() => document.fonts.ready);
+
+  if (fontLoadTimedOut) {
+    // 이미 느린 네트워크로 판정됨: 요청만 걸어 두고 즉시 진행
+    all.then(
+      () => settledFontKeys.add(key),
+      () => settledFontKeys.add(key)
+    );
+    return;
+  }
+
+  const result = await raceTimeout(all, FONT_WAIT_MS);
+  if (result === TIMED_OUT) {
+    fontLoadTimedOut = true;
+    all.then(
+      () => settledFontKeys.add(key),
+      () => undefined
+    );
+  } else {
+    // 성공이든 즉시 실패(오프라인)든 같은 문장으로 다시 기다릴 필요는 없다
+    settledFontKeys.add(key);
+  }
 }
 
 // ───────────────────────── 사진 필터 ─────────────────────────
@@ -248,15 +299,31 @@ function applyMatrixToCanvas(ctx: CanvasRenderingContext2D, w: number, h: number
 
 // ───────────────────────── 슬롯(사진 한 컷) 드로잉 ─────────────────────────
 
-/** object-fit: cover 와 같은 원본 크롭 영역 계산 */
-function coverCrop(srcW: number, srcH: number, dstW: number, dstH: number) {
+/** 컷 안에서의 구도 조절 값 (CapturedPhoto 의 panX / panY / zoom) */
+export type PhotoFraming = Pick<CapturedPhoto, 'panX' | 'panY' | 'zoom'>;
+
+/**
+ * object-fit: cover 크롭 + 구도 조절(zoom 1~2, pan -1~1) 을 반영한 원본 크롭 영역 계산
+ * - zoom: 기본 cover 영역을 1/zoom 로 좁혀 확대
+ * - pan : 남는 여백 안에서 -1(왼쪽/위 끝) ~ 0(가운데) ~ +1(오른쪽/아래 끝) 으로 이동
+ */
+export function coverCrop(srcW: number, srcH: number, dstW: number, dstH: number, framing?: PhotoFraming | null) {
   const srcRatio = srcW / srcH;
   const dstRatio = dstW / dstH;
-  let sw = srcW;
-  let sh = srcH;
-  if (srcRatio > dstRatio) sw = srcH * dstRatio;
-  else sh = srcW / dstRatio;
-  return { sx: (srcW - sw) / 2, sy: (srcH - sh) / 2, sw, sh };
+  let baseSw = srcW;
+  let baseSh = srcH;
+  if (srcRatio > dstRatio) baseSw = srcH * dstRatio;
+  else baseSh = srcW / dstRatio;
+
+  const num = (v: number | undefined, fallback: number) => (typeof v === 'number' && Number.isFinite(v) ? v : fallback);
+  const z = Math.min(2, Math.max(1, num(framing?.zoom, 1)));
+  const px = Math.min(1, Math.max(-1, num(framing?.panX, 0)));
+  const py = Math.min(1, Math.max(-1, num(framing?.panY, 0)));
+  const sw = baseSw / z;
+  const sh = baseSh / z;
+  const sx = ((srcW - sw) / 2) * (1 + px);
+  const sy = ((srcH - sh) / 2) * (1 + py);
+  return { sx, sy, sw, sh };
 }
 
 /** 슬롯 뒤에 깔리는 그림자 + 흰 인화지 매트 */
@@ -272,17 +339,22 @@ function drawSlotMat(ctx: CanvasRenderingContext2D, slot: PhotoSlotRect, theme: 
   ctx.restore();
 }
 
-function drawPhotoInSlot(
+/**
+ * 사진 한 컷을 슬롯에 그린다 (cover 크롭 + 구도 조절 + 둥근 모서리 + 필터).
+ * scale 은 "슬롯 좌표 1 단위가 실제 몇 픽셀인지" — 픽셀 보정 fallback 의 임시 캔버스 해상도에 쓰인다.
+ */
+export function drawPhotoInSlot(
   ctx: CanvasRenderingContext2D,
   img: HTMLImageElement,
   slot: PhotoSlotRect,
   cssFilter: string,
-  scale: number
+  scale: number,
+  framing?: PhotoFraming | null
 ): void {
   const srcW = img.naturalWidth || img.width;
   const srcH = img.naturalHeight || img.height;
   if (!srcW || !srcH) return;
-  const { sx, sy, sw, sh } = coverCrop(srcW, srcH, slot.width, slot.height);
+  const { sx, sy, sw, sh } = coverCrop(srcW, srcH, slot.width, slot.height, framing);
   const hasFilter = !!cssFilter && cssFilter !== 'none';
 
   ctx.save();
@@ -439,22 +511,22 @@ export async function composePhotoboothCanvas(options: ComposeOptions): Promise<
   const scale = Math.min(2, Math.max(0.1, options.scale ?? 1));
 
   // 폰트와 이미지를 동시에 준비 (하나가 실패해도 나머지는 그대로 진행)
-  const photoBySlot = new Map<number, string>();
+  const photoBySlot = new Map<number, CapturedPhoto>();
   options.photos.forEach((photo, index) => {
     if (!photo?.dataUrl) return;
     const slotIndex = Number.isInteger(photo.slotIndex) && photo.slotIndex >= 0 && !photoBySlot.has(photo.slotIndex) ? photo.slotIndex : index;
-    photoBySlot.set(slotIndex, photo.dataUrl);
+    photoBySlot.set(slotIndex, photo);
   });
 
   const photoJobs = geometry.slots.map((slot) => {
-    const src = photoBySlot.get(slot.index);
-    return src ? loadImage(src).catch(() => null) : Promise.resolve(null);
+    const photo = photoBySlot.get(slot.index);
+    return photo ? loadPhotoImage(photo.dataUrl).catch(() => null) : Promise.resolve(null);
   });
 
   const stickerList = options.excludeStickers ? [] : options.stickers ?? [];
   const stickerJobs = stickerList.map((placed) => {
     const asset = getStickerById(placed.stickerId);
-    return asset ? loadImage(asset.dataUrl).catch(() => null) : Promise.resolve(null);
+    return asset ? loadStickerImage(asset.dataUrl).catch(() => null) : Promise.resolve(null);
   });
 
   const [, photoImages, stickerImages] = await Promise.all([
@@ -481,7 +553,7 @@ export async function composePhotoboothCanvas(options: ComposeOptions): Promise<
   geometry.slots.forEach((slot, i) => {
     drawSlotMat(ctx, slot, theme);
     const img = photoImages[i];
-    if (img) drawPhotoInSlot(ctx, img, slot, filter.cssFilter, scale);
+    if (img) drawPhotoInSlot(ctx, img, slot, filter.cssFilter, scale, photoBySlot.get(slot.index));
     else drawPlaceholder(ctx, slot, theme);
     drawSlotBorder(ctx, slot);
   });
@@ -499,7 +571,8 @@ export async function composePhotoboothCanvas(options: ComposeOptions): Promise<
     ctx.save();
     ctx.translate(placed.x * geometry.width, placed.y * geometry.height);
     ctx.rotate(((placed.rotation || 0) * Math.PI) / 180);
-    if (placed.flipX) ctx.scale(-1, 1);
+    // 글자가 들어간 스티커(flippable === false)는 반전 값이 넘어와도 뒤집지 않는다
+    if (placed.flipX && asset.flippable !== false) ctx.scale(-1, 1);
     ctx.drawImage(img, -w / 2, -h / 2, w, h);
     ctx.restore();
   });
@@ -511,42 +584,94 @@ function pad2(v: number): string {
   return String(v).padStart(2, '0');
 }
 
-function canvasToBlob(canvas: HTMLCanvasElement, dataUrl: string): Promise<Blob> {
-  const fromDataUrl = (): Blob => {
-    const [head, body] = dataUrl.split(',');
-    const mime = /data:([^;]+)/.exec(head)?.[1] ?? 'image/png';
-    const binary = atob(body);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-    return new Blob([bytes], { type: mime });
-  };
-  return new Promise((resolve) => {
+/** 파일명에 붙는 현재 시각 (HHMMSS) */
+export function fileTimeStamp(date = new Date()): string {
+  return `${pad2(date.getHours())}${pad2(date.getMinutes())}${pad2(date.getSeconds())}`;
+}
+
+function dataUrlToBlob(dataUrl: string): Blob {
+  const [head, body] = dataUrl.split(',');
+  const mime = /data:([^;]+)/.exec(head)?.[1] ?? 'image/png';
+  const binary = atob(body);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return new Blob([bytes], { type: mime });
+}
+
+/** canvas.toBlob 을 우선 쓰고, 없거나 실패하면 dataURL 을 Blob 으로 바꾼다 */
+function canvasToBlob(canvas: HTMLCanvasElement, type: string, quality?: number, fallbackDataUrl?: string): Promise<Blob> {
+  const viaDataUrl = (): Blob => dataUrlToBlob(fallbackDataUrl ?? canvas.toDataURL(type, quality));
+  return new Promise((resolve, reject) => {
+    const fallback = () => {
+      try {
+        resolve(viaDataUrl());
+      } catch (err) {
+        reject(err);
+      }
+    };
     if (typeof canvas.toBlob !== 'function') {
-      resolve(fromDataUrl());
+      fallback();
       return;
     }
     try {
-      canvas.toBlob((blob) => resolve(blob ?? fromDataUrl()), 'image/png');
+      canvas.toBlob((blob) => (blob ? resolve(blob) : fallback()), type, quality);
     } catch {
-      resolve(fromDataUrl());
+      fallback();
     }
   });
 }
 
 /**
- * 저장·공유용 최종 PNG 를 만든다.
- * 파일명 예: 효행초_졸업네컷_20261231_153045.png
+ * 저장·공유용 최종 이미지를 만든다.
+ * - dataUrl / blob / fileName : 고화질 원본 PNG (사진첩 저장용)   예) 효행초_졸업네컷_20261231_153045.png
+ * - shareBlob / shareFileName : 카카오톡 전송이 빠른 JPEG(품질 0.92, 흰 바탕 보장)  예) …_153045.jpg
  */
-export async function exportPhotoboothImage(
-  options: ComposeOptions
-): Promise<{ dataUrl: string; blob: Blob; fileName: string }> {
+export async function exportPhotoboothImage(options: ComposeOptions): Promise<{
+  dataUrl: string;
+  blob: Blob;
+  fileName: string;
+  shareBlob: Blob;
+  shareFileName: string;
+}> {
   // 인화본은 항상 스티커 포함 + 원본 해상도 (scale 을 명시한 경우에만 그 값을 따른다)
   const canvas = await composePhotoboothCanvas({ ...options, excludeStickers: false, scale: options.scale ?? 1 });
-  const dataUrl = canvas.toDataURL('image/png');
-  const blob = await canvasToBlob(canvas, dataUrl);
+  try {
+    const dataUrl = canvas.toDataURL('image/png');
+    const blob = await canvasToBlob(canvas, 'image/png', undefined, dataUrl);
 
-  const now = new Date();
-  const time = `${pad2(now.getHours())}${pad2(now.getMinutes())}${pad2(now.getSeconds())}`;
-  const fileName = `효행초_졸업네컷_20261231_${time}.png`;
-  return { dataUrl, blob, fileName };
+    // JPEG 는 투명을 검게 만들므로, 혹시 남은 투명 픽셀 뒤에 흰 바탕을 깔아 둔다
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.globalCompositeOperation = 'destination-over';
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.restore();
+    }
+    let shareBlob: Blob;
+    try {
+      shareBlob = await canvasToBlob(canvas, 'image/jpeg', 0.92);
+      // 일부 구형 브라우저는 JPEG 요청을 무시하고 PNG 를 돌려준다 → 그대로 써도 공유는 된다
+    } catch {
+      shareBlob = blob;
+    }
+
+    const base = `효행초_졸업네컷_20261231_${fileTimeStamp()}`;
+    const isJpeg = shareBlob.type === 'image/jpeg';
+    return {
+      dataUrl,
+      blob,
+      fileName: `${base}.png`,
+      shareBlob,
+      shareFileName: `${base}.${isJpeg ? 'jpg' : 'png'}`,
+    };
+  } finally {
+    // iOS WebKit 은 캔버스 메모리를 늦게 돌려주므로 추출이 끝나면 바로 비운다
+    canvas.width = 0;
+    canvas.height = 0;
+  }
 }
+
+// 움직이는 졸업네컷(GIF) 내보내기 — 구현은 animatedGifExporter.ts
+export { exportAnimated4Cut } from './animatedGifExporter';

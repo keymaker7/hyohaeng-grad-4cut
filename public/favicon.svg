@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#22335c"/>
+      <stop offset="100%" stop-color="#111b36"/>
+    </linearGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ffe29a"/>
+      <stop offset="100%" stop-color="#d49b38"/>
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" rx="30" fill="url(#bg)"/>
+  <rect x="6" y="6" width="116" height="116" rx="25" fill="none" stroke="url(#gold)" stroke-width="2.5" opacity="0.75"/>
+  <!-- 귀여운 효행 독수리 얼굴 -->
+  <circle cx="64" cy="74" r="33" fill="#fffaf0"/>
+  <path d="M36 82 Q64 106 92 82 Q89 107 64 107 Q39 107 36 82Z" fill="#f1e1cb"/>
+  <circle cx="50" cy="70" r="4.8" fill="#18233e"/>
+  <circle cx="48.8" cy="68.5" r="1.6" fill="#ffffff"/>
+  <path d="M72 70 Q78 63 84 70" fill="none" stroke="#18233e" stroke-width="3.8" stroke-linecap="round"/>
+  <ellipse cx="41" cy="79" rx="6" ry="3.4" fill="#ffa596"/>
+  <ellipse cx="87" cy="79" rx="6" ry="3.4" fill="#ffa596"/>
+  <path d="M56 77 Q64 67 72 77 Q69 89 64 89 Q59 89 56 77Z" fill="#f49b27"/>
+  <path d="M56 77 Q64 68 72 77 Q65 78 60 82Z" fill="#ffd24d"/>
+  <!-- 학사모 -->
+  <path d="M38 52 L41 37 Q64 29 87 37 L90 52 Q64 43 38 52Z" fill="#2c3c6b" stroke="#10182f" stroke-width="2"/>
+  <polygon points="16,35 64,17 112,35 64,51" fill="#36487d" stroke="#ffe29a" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M64 33 L97 41 L101 62" fill="none" stroke="#f7be45" stroke-width="3.5" stroke-linecap="round"/>
+  <circle cx="64" cy="33" r="3.5" fill="#ffe29a"/>
+  <path d="M97 60 L105 60 L107 71 L95 71Z" fill="#f7be45"/>
+</svg>

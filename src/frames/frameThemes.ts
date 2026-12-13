@@ -1458,13 +1458,17 @@ export function drawFrameHeaderAndFooter(
   ctx.textAlign = 'right';
   if (fortune) {
     // 행운 스탬프 (도장처럼 살짝 기울여 찍기)
-    const stampW = Math.min(rightMax, 330 * u);
-    const stampH = fh * 0.2;
-    const scx = rightX - stampW / 2 - 4;
-    const scy = fy + fh * 0.675;
+    // 구분선(0.53)과 맨 아래 교훈 줄 사이에 위아래 여백이 고르게 남도록 배치한다.
+    // 2×2형은 가로가 넓어 기울기에 따른 모서리 처짐이 크므로, 더 납작하게·덜 기울여서 교훈과 떼어 놓는다.
+    const isGrid = layout === 'grid-2x2';
+    const stampW = Math.min(rightMax, (isGrid ? 300 : 320) * u);
+    const stampH = fh * (isGrid ? 0.168 : 0.178);
+    const tiltDeg = isGrid ? -3 : -4;
+    const scx = rightX - stampW / 2 - 6;
+    const scy = fy + fh * (isGrid ? 0.652 : 0.658);
     ctx.save();
     ctx.translate(scx, scy);
-    ctx.rotate((-5 * Math.PI) / 180);
+    ctx.rotate((tiltDeg * Math.PI) / 180);
     ctx.strokeStyle = style.stampColor;
     ctx.fillStyle = style.stampColor;
     ctx.globalAlpha = 0.14;
@@ -1478,18 +1482,18 @@ export function drawFrameHeaderAndFooter(
     roundRectPath(ctx, -stampW / 2 + 8, -stampH / 2 + 8, stampW - 16, stampH - 16, 10);
     ctx.stroke();
     ctx.textAlign = 'center';
-    ctx.font = `800 ${Math.round(15 * u)}px ${SANS}`;
-    drawSpacedText(ctx, '2027 중학교 행운 부적', 0, -stampH * 0.14, 2 * u);
-    const fortuneSize = fitFont(ctx, fortune, stampW - 44, 800, Math.round(stampH * 0.4), SANS, 14);
+    ctx.font = `800 ${Math.round(stampH * 0.2)}px ${SANS}`;
+    drawSpacedText(ctx, '2027 중학교 행운 부적', 0, -stampH * 0.12, 1.6 * u);
+    const fortuneSize = fitFont(ctx, fortune, stampW - 48, 800, Math.round(stampH * 0.36), SANS, 14);
     ctx.font = `800 ${fortuneSize}px ${SANS}`;
-    ctx.fillText(fortune, 0, stampH * 0.32);
+    ctx.fillText(fortune, 0, stampH * 0.31);
     ctx.restore();
 
     ctx.textAlign = 'right';
     ctx.fillStyle = style.sub;
-    const mottoSize = fitFont(ctx, info.motto, rightMax, titleWeight, Math.round(24 * u), family, 14);
+    const mottoSize = fitFont(ctx, info.motto, rightMax, titleWeight, Math.round(22 * u), family, 14);
     ctx.font = `${titleWeight} ${mottoSize}px ${family}`;
-    ctx.fillText(info.motto, rightX, fy + fh * 0.875);
+    ctx.fillText(info.motto, rightX, fy + fh * 0.885);
   } else {
     ctx.fillStyle = style.title;
     const mottoSize = fitFont(ctx, info.motto, rightMax, titleWeight, Math.round(31 * u), family, 16);

@@ -10,10 +10,13 @@ import { StudioEditorScreen } from './components/StudioEditorScreen';
 import { PrintResultScreen } from './components/PrintResultScreen';
 import { TeacherQrModal } from './components/TeacherQrModal';
 import { Backdrop } from './components/Artwork';
-import { Modal } from './components/Modal';
+import { dismissModal, Modal } from './components/Modal';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { InAppBanner } from './components/InAppBanner';
+import { clearPhotoImageCache } from './engine/canvasComposer';
 
 const titles = { landing: school.schoolName, shooting: '촬영 부스', editor: '꾸미기 스튜디오', result: '나의 졸업네컷' };
-const previous = { landing: 'landing', shooting: 'landing', editor: 'shooting', result: 'editor' } as const;
+const steps: AppStep[] = ['landing', 'shooting', 'editor', 'result'];
 function initialDesign(): ComposeOptions {
   return {
     photos: [null, null, null, null], stickers: [], layout: 'strip-4',
@@ -24,6 +27,10 @@ function initialDesign(): ComposeOptions {
 }
 
 export default function App() {
+  return <ErrorBoundary><Booth/></ErrorBoundary>;
+}
+
+function Booth() {
   const [step, setStep] = useState<AppStep>('landing');
   const [mode, setMode] = useState<ShootMode>('friends');
   const [design, setDesign] = useState(initialDesign);
@@ -38,21 +45,104 @@ export default function App() {
   const title = useRef<HTMLHeadingElement>(null);
   const camera = useCamera();
   const update = (change: Partial<ComposeOptions>) => setDesign(d => ({ ...d, ...change }));
+  const hasPhotos = design.photos.some(Boolean);
+  const session = useRef(Date.now().toString(36));
+  const resetting = useRef(false);
+  const route = (page: AppStep, qr = false) => ({booth:session.current, page, qr});
+
+  useEffect(() => {
+    history.replaceState(route('landing'), '');
+    const restore = history.scrollRestoration;
+    history.scrollRestoration = 'manual';
+    return () => { history.scrollRestoration = restore; };
+  }, []);
+
+  // iOS 15 초기 버전은 주소창이 차지하는 높이를 100vh에 포함한다.
+  useEffect(() => {
+    if (window.CSS?.supports('height', '100dvh')) return;
+    const root = document.documentElement;
+    function measure() {
+      root.style.setProperty('--viewport-height', window.innerHeight + 'px');
+    }
+    measure();
+    window.addEventListener('resize', measure);
+    return () => {
+      window.removeEventListener('resize', measure);
+      root.style.removeProperty('--viewport-height');
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!hasPhotos) return;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [hasPhotos]);
+
+  useEffect(() => {
+    function onPop(event: PopStateEvent) {
+      const state = event.state;
+      if (resetting.current) {
+        resetting.current = false;
+        history.replaceState(route('landing'), '');
+        return;
+      }
+      if (modal === 'qr') { setModal(undefined); return; }
+      if (busy || dismissModal()) {
+        history.pushState(route(step), '');
+        return;
+      }
+      if (state?.booth !== session.current || !steps.includes(state.page)) {
+        history.replaceState(route(step), '');
+        return;
+      }
+      if (state.qr) { setModal('qr'); return; }
+      const next: AppStep = state.page;
+      if (next === 'landing' && hasPhotos) {
+        history.pushState(route(step), '');
+        setModal('reset');
+        return;
+      }
+      if ((next === 'editor' || next === 'result') && !design.photos.every(Boolean)) {
+        history.replaceState(route(step), '');
+        return;
+      }
+      show(next);
+    }
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  });
 
   useEffect(() => {
     window.scrollTo(0, 0);
     title.current?.focus({ preventScroll: true });
   }, [step]);
 
-  function go(next: AppStep, start = false) {
+  function show(next: AppStep, start = false) {
     if (step === 'shooting') camera.stopCamera();
     setNotice('');
     setAutoStart(start);
     setStep(next);
   }
-  function back() {
-    if (step === 'shooting' && design.photos.some(Boolean)) setModal('reset');
-    else go(previous[step]);
+  function go(next: AppStep, start = false) {
+    // 앨범·샘플에서 편집기로 직행해도 뒤로 가면 사진 교체가 가능하다.
+    for (let i = steps.indexOf(step)+1; i <= steps.indexOf(next); i++) {
+      history.pushState(route(steps[i]), '');
+    }
+    show(next, start);
+  }
+  function reset() {
+    clearPhotoImageCache();
+    setDesign(d => ({...d, photos:[null,null,null,null], stickers:[], meta:{...d.meta, fortuneStamp:undefined}}));
+    setFortune(undefined);
+    setModal(undefined);
+    resetting.current = true;
+    session.current = Date.now().toString(36);
+    history.go(-steps.indexOf(step));
+    show('landing');
   }
   function pick(slot: number | null) {
     target.current = slot;
@@ -68,19 +158,21 @@ export default function App() {
     const photos = [...design.photos];
     const indices = slot === null ? [0, 1, 2, 3].filter(i => !photos[i]) : [slot];
     const count = Math.min(indices.length, files.length);
-    let failed = 0;
+    let failure = '';
     for (let j = 0; j < count; j++) {
       setBusy('사진 불러오는 중 · ' + (j + 1) + ' / ' + count);
       try {
         const dataUrl = await camera.fileToPhotoDataUrl(files[j]);
         const i = indices[j];
         photos[i] = { dataUrl, id: 'album-' + Date.now() + '-' + i, capturedAt: Date.now(), source: 'upload', slotIndex: i };
-      } catch { failed++; }
+      } catch (error) {
+        failure = error instanceof Error && /[가-힣]/.test(error.message) ? error.message : '사진을 열 수 없어요.';
+      }
     }
     update({ photos });
     setBusy('');
     if (step === 'landing' && photos.some(Boolean)) go(photos.every(Boolean) ? 'editor' : 'shooting');
-    if (failed) setNotice('불러오지 못한 사진이 있어요. 다른 사진을 골라 주세요.');
+    if (failure) setNotice(failure.includes('HEIC') ? failure : failure+' HEIC 사진은 JPG나 PNG로 바꿔 주세요.');
     else if (files.length > count) setNotice('빈칸 수만큼 앞에서부터 ' + count + '장을 넣었어요.');
     else setNotice('');
   }
@@ -100,10 +192,12 @@ export default function App() {
     <main className={'booth ' + step}>
       <header className="topbar">
         {step === 'landing' ? <span className="brand"><Camera size={21} /></span>
-          : <button className="icon" onClick={back} disabled={!!busy}
+          : <button className="icon" onClick={() => history.back()} disabled={!!busy}
               aria-label={step === 'editor' ? '촬영 부스로 돌아가 사진 교체' : step === 'result' ? '다시 꾸미기' : '입장 화면으로 돌아가기'}><ArrowLeft /></button>}
         <h1 ref={title} tabIndex={-1}>{titles[step]}</h1>
-        {step === 'landing' && <button className="teacher" onClick={() => setModal('qr')}><QrCode size={16}/>선생님용 QR</button>}
+        {step === 'landing' && <button className="teacher" onClick={() => {
+          history.pushState(route('landing', true), ''); setModal('qr');
+        }}><QrCode size={16}/>선생님용 QR</button>}
         <button className="icon" aria-label={muted ? '소리 켜기' : '소리 끄기'} onClick={() => {
           soundEffects.setMuted(!muted);
           setMuted(!muted);
@@ -116,6 +210,7 @@ export default function App() {
         void upload(files);
       }}/>
       {notice && <div className="notice" role="status">{notice}<button className="icon" aria-label="안내 닫기" onClick={() => setNotice('')}><X/></button></div>}
+      {step === 'landing' && <InAppBanner/>}
       {step === 'landing' && <LandingScreen {...{design, update, mode}} selectMode={m => {
         setMode(m);
         update({meta: {...design.meta, capsuleMessage: POSE_MISSIONS[m].defaultMessage}});
@@ -127,13 +222,11 @@ export default function App() {
       {step === 'result' && <PrintResultScreen {...{design, fortune, setFortune, update}} reset={() => setModal('reset')}/>}
       {busy && <div className="loading" role="status"><span className="spinner"/>{busy}</div>}
     </main>
-    {modal === 'qr' && <TeacherQrModal close={() => setModal(undefined)}/>}
+    {modal === 'qr' && <TeacherQrModal close={() => history.back()}/>}
     {modal === 'reset' && <Modal title="처음으로 돌아갈까요?" close={() => setModal(undefined)}>
-      <p>지금 만든 사진과 꾸미기 내용이 사라져요. 간직하고 싶다면 먼저 저장해 주세요.</p>
+      <p>사진·스티커·행운 부적은 지우고 반과 이름, 프레임 설정은 그대로 둘게요. 간직할 사진은 먼저 저장해 주세요.</p>
       <div className="pair"><button className="secondary" onClick={() => setModal(undefined)}>계속 만들기</button>
-        <button className="primary" onClick={() => {
-          setModal(undefined); setMode('friends'); setDesign(initialDesign()); setFortune(undefined); go('landing');
-        }}>새로 시작</button></div>
+        <button className="primary" onClick={reset}>새로 시작</button></div>
     </Modal>}
   </>;
 }

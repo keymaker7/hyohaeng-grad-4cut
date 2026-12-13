@@ -2,6 +2,7 @@
 // - 모든 스티커는 외부 이미지·웹폰트 없이 SVG 도형 + 시스템 한글 폰트만 사용 (Canvas drawImage 안전)
 // - 글자는 textLength 로 폭을 고정해 기기별 폰트가 달라도 배지 밖으로 넘치지 않음
 // - 각 스티커는 "칼선 스티커" 느낌의 흰 테두리 + 은은한 그림자를 자동으로 가짐
+import { LAYOUT_GEOMETRIES } from '../types/photobooth';
 import type {
   LayoutType,
   PlacedSticker,
@@ -200,6 +201,8 @@ interface StickerDef {
   sil: string;
   /** 실제 일러스트 */
   art: string;
+  /** 좌우 반전 허용 여부 (글자가 들어간 스티커는 false — 뒤집으면 글씨가 거꾸로 보임) */
+  flippable?: boolean;
 }
 
 // SVG id 충돌 방지: 일러스트 안의 `ID_` 접두어를 스티커별 고유 접두어로 치환
@@ -1035,6 +1038,25 @@ const STICKER_DEFS: StickerDef[] = [
   snowflake,
 ];
 
+// 한글·숫자 글자가 들어 있어 좌우 반전하면 안 되는 스티커 (그림만 있는 나머지는 반전 가능)
+const TEXT_STICKER_IDS = new Set<string>([
+  'bamboo-badge',
+  'name-tag',
+  'stamp-1231',
+  'emblem-10th',
+  'motto-ribbon',
+  'gold-medal',
+  'trophy',
+  'garland',
+  'msg-escape',
+  'msg-forever',
+  'msg-parents',
+  'msg-teacher',
+  'msg-contact',
+  'msg-grown',
+  'msg-real',
+]);
+
 export const GRADUATION_STICKERS: StickerAsset[] = STICKER_DEFS.map((def) => {
   const svg = buildSvg(def, true);
   return {
@@ -1045,6 +1067,7 @@ export const GRADUATION_STICKERS: StickerAsset[] = STICKER_DEFS.map((def) => {
     dataUrl: toDataUrl(svg),
     defaultWidthRatio: def.ratio,
     aspectRatio: def.w / def.h,
+    flippable: def.flippable ?? !TEXT_STICKER_IDS.has(def.id),
   };
 });
 
@@ -1087,8 +1110,8 @@ const MAGIC_SPOTS: Record<LayoutType, MagicSpot[]> = {
     { role: 'accent', x: 0.075, y: 0.282, w: 0.1, rot: -10 },
     { role: 'item', x: 0.105, y: 0.479, w: 0.17, rot: -10 },
     { role: 'message', x: 0.85, y: 0.684, w: 0.24, rot: -5 },
-    { role: 'item', x: 0.11, y: 0.872, w: 0.165, rot: 9 },
-    { role: 'accent', x: 0.925, y: 0.884, w: 0.095, rot: 14 },
+    { role: 'item', x: 0.11, y: 0.84, w: 0.16, rot: 9 },
+    { role: 'accent', x: 0.925, y: 0.858, w: 0.095, rot: 14 },
   ],
   'grid-2x2': [
     { role: 'mascot', x: 0.075, y: 0.055, w: 0.115, rot: -12 },
@@ -1096,8 +1119,8 @@ const MAGIC_SPOTS: Record<LayoutType, MagicSpot[]> = {
     { role: 'emblem', x: 0.5, y: 0.455, w: 0.135, rot: -6 },
     { role: 'message', x: 0.115, y: 0.452, w: 0.19, rot: -7 },
     { role: 'message', x: 0.885, y: 0.458, w: 0.19, rot: 7 },
-    { role: 'item', x: 0.075, y: 0.8, w: 0.125, rot: -10 },
-    { role: 'item', x: 0.925, y: 0.8, w: 0.125, rot: 10 },
+    { role: 'item', x: 0.07, y: 0.715, w: 0.12, rot: -10 },
+    { role: 'item', x: 0.93, y: 0.715, w: 0.12, rot: 10 },
     { role: 'accent', x: 0.5, y: 0.112, w: 0.07, rot: 8 },
   ],
 };
@@ -1134,6 +1157,13 @@ const MAGIC_POOLS: Record<ShootMode, Record<MagicSpot['role'], string[]>> = {
   },
 };
 
+// 학급·이름·타임캡슐 글자가 시작되는 높이 (이 아래로는 스티커가 내려가지 않게 한다)
+// - 2×2형: 푸터가 0.816 에서 시작 → 여유를 두고 0.79
+// - 세로형: 푸터가 0.891 에서 시작, 이름 글자 윗선이 약 0.898
+const TEXT_SAFE_BOTTOM: Record<LayoutType, number> = { 'strip-4': 0.893, 'grid-2x2': 0.79 };
+// 헤더 제목(가운데 57% 폭)을 가리지 않도록 헤더 높이 안에서는 양끝에만 둔다
+const HEADER_BOTTOM: Record<LayoutType, number> = { 'strip-4': 250 / 3400, 'grid-2x2': 220 / 2120 };
+
 const jitter = (range: number) => (Math.random() * 2 - 1) * range;
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
@@ -1165,16 +1195,31 @@ export function generateMagicStickers(layout: LayoutType, mode: ShootMode): Plac
     // 세로로 긴 스티커는 살짝 줄이고, 가로로 긴 말풍선은 자리 폭을 그대로 사용
     const aspectFix = asset.aspectRatio < 0.9 ? 0.86 : 1;
     const widthRatio = clamp(spot.w * aspectFix * (1 + jitter(0.06)), 0.06, 0.5);
-    const half = widthRatio / 2;
+    const rotation = Math.round(spot.rot + jitter(5));
+
+    // 회전까지 고려한 스티커의 실제 차지 범위(프레임 대비 비율)
+    const geo = LAYOUT_GEOMETRIES[layout];
+    const rad = (Math.abs(rotation) * Math.PI) / 180;
+    const wPx = widthRatio * geo.width;
+    const hPx = wPx / asset.aspectRatio;
+    const halfW = (wPx * Math.cos(rad) + hPx * Math.sin(rad)) / 2 / geo.width;
+    const halfH = (wPx * Math.sin(rad) + hPx * Math.cos(rad)) / 2 / geo.height;
+
+    // 프레임 밖으로 잘리지 않고, 아래쪽 이름·문구 영역도 침범하지 않도록 중심 좌표를 보정
+    const x = clamp(spot.x + jitter(0.008), halfW + 0.006, 1 - halfW - 0.006);
+    let y = clamp(spot.y + jitter(0.004), halfH + 0.004, TEXT_SAFE_BOTTOM[layout] - halfH);
+    // 헤더 안에 놓인 스티커가 가운데 제목(좌우 21.5% 안쪽)에 닿으면 사진 쪽으로 내리지 않고 그대로 양끝에 붙인다
+    const inHeader = y - halfH < HEADER_BOTTOM[layout];
+    const safeX = inHeader ? (x < 0.5 ? Math.min(x, 0.2 - halfW) : Math.max(x, 0.8 + halfW)) : x;
+    if (inHeader) y = Math.max(y, halfH + 0.004);
 
     result.push({
       instanceId: `magic-${stamp}-${index}-${Math.random().toString(36).slice(2, 7)}`,
       stickerId: pick,
-      // 프레임 밖으로 잘리지 않도록 중심 좌표를 보정
-      x: clamp(spot.x + jitter(0.008), half + 0.008, 1 - half - 0.008),
-      y: clamp(spot.y + jitter(0.004), 0.02, 0.98),
+      x: clamp(safeX, halfW + 0.006, 1 - halfW - 0.006),
+      y,
       widthRatio,
-      rotation: Math.round(spot.rot + jitter(5)),
+      rotation,
       flipX: false,
     });
   });

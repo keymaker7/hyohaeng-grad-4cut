@@ -44,6 +44,31 @@ function describeCameraError(err: unknown, inApp: boolean): string {
   }
 }
 
+/**
+ * 캡처한 화면이 "완전히 검은 화면"인지 확인한다 (렌즈가 막혔거나 카메라가 끊긴 상태).
+ * 어두운 교실 사진은 잡음 때문에 밝은 점이 조금이라도 있으므로 걸러지지 않는다.
+ */
+function isBlankFrame(source: HTMLCanvasElement): boolean {
+  try {
+    const probe = document.createElement('canvas');
+    probe.width = 24;
+    probe.height = 24;
+    const ctx = probe.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return false;
+    ctx.drawImage(source, 0, 0, 24, 24);
+    const data = ctx.getImageData(0, 0, 24, 24).data;
+    let max = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      const v = Math.max(data[i], data[i + 1], data[i + 2]);
+      if (v > max) max = v;
+      if (max > 10) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 // ───────────────────────── 앨범 사진 → dataUrl ─────────────────────────
 
 function canvasFromSource(source: CanvasImageSource, srcW: number, srcH: number, maxSide: number): HTMLCanvasElement {
@@ -72,9 +97,57 @@ function loadImageElement(src: string): Promise<HTMLImageElement> {
   });
 }
 
+/** 디코딩 실패(갤럭시 HEIC/HEIF 등) 시 보여 줄 안내 문구 */
+export const UNSUPPORTED_PHOTO_MESSAGE = '열 수 없는 사진 형식(HEIC 등)이에요. 갤러리에서 JPG/PNG 사진을 골라 주세요.';
+
+/**
+ * 파일 앞부분만 읽어 원본 가로·세로 픽셀 수를 알아낸다 (JPEG·PNG, 실패하면 null).
+ * 전체를 디코딩하지 않으므로 4800만 화소 사진도 메모리를 거의 쓰지 않는다.
+ */
+async function peekImageSize(file: File): Promise<{ width: number; height: number } | null> {
+  try {
+    const head = new DataView(await file.slice(0, 768 * 1024).arrayBuffer());
+    const len = head.byteLength;
+    if (len < 24) return null;
+    // PNG: 서명 8바이트 뒤 IHDR 에 크기가 있다
+    if (head.getUint32(0) === 0x89504e47) {
+      return { width: head.getUint32(16), height: head.getUint32(20) };
+    }
+    // JPEG: 마커를 따라가며 SOF(프레임 시작) 구간을 찾는다
+    if (head.getUint16(0) !== 0xffd8) return null;
+    let pos = 2;
+    while (pos + 9 < len) {
+      if (head.getUint8(pos) !== 0xff) {
+        pos++;
+        continue;
+      }
+      const marker = head.getUint8(pos + 1);
+      if (marker === 0xff) {
+        pos++;
+        continue;
+      }
+      const isSof = marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc;
+      if (isSof) {
+        return { width: head.getUint16(pos + 7), height: head.getUint16(pos + 5) };
+      }
+      // 길이 없는 마커(RSTn, SOI, EOI, TEM)는 2바이트만 건너뛴다
+      if ((marker >= 0xd0 && marker <= 0xd9) || marker === 0x01) {
+        pos += 2;
+        continue;
+      }
+      pos += 2 + head.getUint16(pos + 2);
+    }
+  } catch {
+    /* 읽기 실패 → 크기를 모르는 것으로 처리 */
+  }
+  return null;
+}
+
 /**
  * 갤러리에서 고른 사진을 최대 1600px 로 줄여 JPEG dataUrl 로 돌려준다.
- * 휴대폰 세로 사진의 회전 정보(EXIF)도 올바르게 반영된다.
+ * - 휴대폰 세로 사진의 회전 정보(EXIF)를 올바르게 반영한다.
+ * - 4800만 화소 이상 초고화소 사진은 디코딩 단계에서부터 줄여 받아 메모리 급증을 막는다.
+ * - 열 수 없는 형식(갤럭시 HEIC/HEIF 등)은 UNSUPPORTED_PHOTO_MESSAGE 오류로 알려 준다.
  */
 export async function fileToPhotoDataUrl(file: File): Promise<string> {
   if (!file) throw new Error('사진 파일을 찾지 못했어요.');
@@ -84,28 +157,43 @@ export async function fileToPhotoDataUrl(file: File): Promise<string> {
 
   // 1순위: createImageBitmap (EXIF 회전을 명시적으로 반영, 큰 사진도 빠르게 디코딩)
   if (typeof createImageBitmap === 'function') {
-    try {
-      const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
+    const size = await peekImageSize(file);
+    const attempts: ImageBitmapOptions[] = [];
+    // 짧은 변도 1600px 이상인 큰 사진: 가로를 1600 으로 줄여서 받는다.
+    // (세로 사진이면 긴 변이 1600 을 조금 넘지만, 바로 아래에서 다시 1600 으로 맞춘다. 작은 사진은 키우지 않는다)
+    if (size && Math.min(size.width, size.height) >= UPLOAD_MAX_SIDE) {
+      attempts.push({ imageOrientation: 'from-image', resizeWidth: UPLOAD_MAX_SIDE, resizeQuality: 'high' });
+    }
+    attempts.push({ imageOrientation: 'from-image' });
+
+    for (const options of attempts) {
       try {
-        return canvasFromSource(bitmap, bitmap.width, bitmap.height, UPLOAD_MAX_SIDE).toDataURL('image/jpeg', 0.9);
-      } finally {
-        bitmap.close?.();
+        const bitmap = await createImageBitmap(file, options);
+        try {
+          if (!bitmap.width || !bitmap.height) throw new Error('empty-bitmap');
+          return canvasFromSource(bitmap, bitmap.width, bitmap.height, UPLOAD_MAX_SIDE).toDataURL('image/jpeg', 0.9);
+        } finally {
+          bitmap.close?.();
+        }
+      } catch {
+        /* 옵션 미지원(구형 사파리)·디코딩 실패 → 다음 방법으로 재시도 */
       }
-    } catch {
-      /* 옵션 미지원(구형 사파리) 등 → 아래 <img> 방식으로 재시도 */
     }
   }
 
-  // 2순위: <img> 디코딩 (최신 브라우저는 EXIF 회전을 자동 반영)
+  // 2순위: <img> 디코딩 (최신 브라우저는 EXIF 회전을 자동 반영, iOS 는 큰 사진을 알아서 줄여 디코딩)
   const objectUrl = URL.createObjectURL(file);
   try {
     const img = await loadImageElement(objectUrl);
     const w = img.naturalWidth || img.width;
     const h = img.naturalHeight || img.height;
     if (!w || !h) throw new Error('image-load-failed');
-    return canvasFromSource(img, w, h, UPLOAD_MAX_SIDE).toDataURL('image/jpeg', 0.9);
+    const dataUrl = canvasFromSource(img, w, h, UPLOAD_MAX_SIDE).toDataURL('image/jpeg', 0.9);
+    // 디코딩된 원본을 붙잡고 있지 않도록 연결을 끊는다
+    img.src = '';
+    return dataUrl;
   } catch {
-    throw new Error('이 사진은 열 수 없어요. 다른 사진(JPG·PNG)을 골라 주세요.');
+    throw new Error(UNSUPPORTED_PHOTO_MESSAGE);
   } finally {
     URL.revokeObjectURL(objectUrl);
   }
@@ -755,6 +843,13 @@ export function useCamera(initialFacing: Facing = 'user'): UseCameraReturn {
     };
     video.onplaying = markReady;
     video.onresize = markReady;
+    // 전화·제어센터·사진 선택창 때문에 영상이 멈추면 곧바로 다시 재생을 시도한다
+    video.onpause = () => {
+      if (streamRef.current !== stream || document.visibilityState !== 'visible') return;
+      window.setTimeout(() => {
+        if (streamRef.current === stream && video.paused) video.play().catch(() => undefined);
+      }, 150);
+    };
     if (video.readyState >= 1) {
       video.play().then(markReady).catch(markReady);
     }
@@ -766,6 +861,8 @@ export function useCamera(initialFacing: Facing = 'user'): UseCameraReturn {
     if (stream) {
       stream.getTracks().forEach((track) => {
         track.onended = null;
+        track.onmute = null;
+        track.onunmute = null;
         track.stop();
       });
     }
@@ -774,6 +871,7 @@ export function useCamera(initialFacing: Facing = 'user'): UseCameraReturn {
       video.onloadedmetadata = null;
       video.onplaying = null;
       video.onresize = null;
+      video.onpause = null;
       try {
         video.pause();
       } catch {
@@ -854,6 +952,11 @@ export function useCamera(initialFacing: Facing = 'user'): UseCameraReturn {
           setIsReady(false);
           setError('카메라 연결이 끊어졌어요. 다시 켜기를 눌러 주세요.');
         };
+        // iOS 는 전화가 오거나 다른 앱이 카메라를 쓰면 트랙을 잠시 "음소거"했다가 돌려준다
+        track.onunmute = () => {
+          const v = videoRef.current;
+          if (streamRef.current === stream && v && v.paused) v.play().catch(() => undefined);
+        };
       });
 
       const video = videoRef.current;
@@ -863,6 +966,10 @@ export function useCamera(initialFacing: Facing = 'user'): UseCameraReturn {
     },
     [attachStream, releaseStream]
   );
+
+  // 복구 로직(아래 effect)이 항상 최신 startCamera 를 부를 수 있게 보관
+  const startCameraRef = useRef<((facing?: Facing) => Promise<void>) | null>(null);
+  startCameraRef.current = startCamera;
 
   const toggleFacingMode = useCallback(async () => {
     const next: Facing = facingRef.current === 'user' ? 'environment' : 'user';
@@ -878,10 +985,23 @@ export function useCamera(initialFacing: Facing = 'user'): UseCameraReturn {
   /** 지금 보이는 화면 그대로(좌우반전 포함) 고화질 JPEG 로 캡처 */
   const captureFrame = useCallback((): string | null => {
     const video = videoRef.current;
-    if (!video || !streamRef.current) return null;
+    const stream = streamRef.current;
+    if (!video || !stream) return null;
     const vw = video.videoWidth;
     const vh = video.videoHeight;
-    if (!vw || !vh) return null;
+    // 아직 그릴 화면이 없으면(크기 0, 현재 프레임 없음) 검은 사진을 찍지 않는다
+    if (!vw || !vh || video.readyState < 2) return null;
+    const track = stream.getVideoTracks()[0];
+    if (!track || track.readyState !== 'live' || track.muted) {
+      // 카메라가 잠시 끊긴 상태 → 복구를 시도하고 이번 촬영은 건너뛴다
+      video.play().catch(() => undefined);
+      return null;
+    }
+    if (video.paused || video.ended) {
+      // 멈춰 있는 화면(전화·화면 전환 직후)은 찍지 않고, 다시 재생만 걸어 둔다
+      video.play().catch(() => undefined);
+      return null;
+    }
 
     const ratio = Math.min(1, CAPTURE_MAX_SIDE / Math.max(vw, vh));
     const canvas = document.createElement('canvas');
@@ -897,12 +1017,14 @@ export function useCamera(initialFacing: Facing = 'user'): UseCameraReturn {
     }
     try {
       ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-      const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
-      canvas.width = 0;
-      canvas.height = 0;
+      const dataUrl = isBlankFrame(canvas) ? null : canvas.toDataURL('image/jpeg', 0.92);
       return dataUrl;
     } catch {
       return null;
+    } finally {
+      // iOS 캔버스 메모리 즉시 반환
+      canvas.width = 0;
+      canvas.height = 0;
     }
   }, []);
 
@@ -915,13 +1037,32 @@ export function useCamera(initialFacing: Facing = 'user'): UseCameraReturn {
 
   // 화면으로 돌아왔을 때 멈춘 미리보기를 다시 재생 (iOS 는 백그라운드에서 영상을 정지시킨다)
   useEffect(() => {
-    const onVisible = () => {
+    const recover = () => {
       if (document.visibilityState !== 'visible') return;
       const video = videoRef.current;
-      if (video && streamRef.current && video.paused) video.play().catch(() => undefined);
+      const stream = streamRef.current;
+      if (!video || !stream) return;
+      const track = stream.getVideoTracks()[0];
+      if (!track || track.readyState === 'ended') {
+        // 백그라운드에서 카메라가 완전히 회수된 경우 → 같은 방향으로 자동 재연결
+        void startCameraRef.current?.(facingRef.current);
+        return;
+      }
+      if (video.paused || video.readyState < 2) video.play().catch(() => undefined);
     };
-    document.addEventListener('visibilitychange', onVisible);
-    return () => document.removeEventListener('visibilitychange', onVisible);
+    // 복귀 직후에는 아직 멈춘 것으로 잡히지 않는 기기가 있어 조금 뒤에 한 번 더 확인한다
+    const recoverSoon = () => {
+      recover();
+      window.setTimeout(recover, 600);
+    };
+    document.addEventListener('visibilitychange', recoverSoon);
+    window.addEventListener('pageshow', recoverSoon);
+    window.addEventListener('focus', recoverSoon);
+    return () => {
+      document.removeEventListener('visibilitychange', recoverSoon);
+      window.removeEventListener('pageshow', recoverSoon);
+      window.removeEventListener('focus', recoverSoon);
+    };
   }, []);
 
   // 화면을 떠날 때 카메라를 반드시 끈다 (카메라 표시등이 남지 않도록)
